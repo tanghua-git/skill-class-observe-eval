@@ -15,7 +15,7 @@ md2docx_report.py v2 — 课堂观察评课报告 Markdown → Word 转换脚本
         附录 J 的提问梳理表（六列）与逐问评价表（四列）按内容比例设固定列宽，并用紧凑字号 9pt；
         单元格垂直居中；表格宽度100%撑满版心
 【分隔线】markdown 的 --- 渲染为浅灰细线（不再静默忽略）
-【页眉】居中"课堂观察评课报告"灰字 + 底部细线
+【页眉】居中灰字 + 底部细线（默认"课堂观察评课报告"；议课组织方案文档为"议课组织方案"）
 【页脚】居中"第 X 页 共 Y 页"（PAGE/NUMPAGES 域，自动更新）
 【其他】整行粗体（如"表 1-1-1 ……"表题）渲染为黑体10.5pt；复选框清单渲染 □/☑ 前缀
 """
@@ -265,13 +265,13 @@ def add_field_run(paragraph, instr, font, size, color):
     r3._element.append(fld2)
 
 
-def add_header_footer(doc):
+def add_header_footer(doc, header_text="课堂观察评课报告"):
     section = doc.sections[0]
 
     # 页眉：居中标题 + 底部细线
     header_para = section.header.paragraphs[0]
     header_para.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    run = header_para.add_run("课堂观察评课报告")
+    run = header_para.add_run(header_text)
     set_run_font(run, HEI, 9, color=C_GRAY_TEXT)
     para_bottom_border(header_para, color=C_RULE, sz="6", space="2")
 
@@ -335,6 +335,17 @@ def add_heading(doc, text, level):
     return p
 
 
+def _pick_header(lines):
+    """按 Markdown 一级标题选择页眉：议课组织方案用「议课组织方案」，其余用「课堂观察评课报告」。"""
+    for ln in lines:
+        if ln.startswith("# "):
+            title = ln[2:].strip()
+            if "议课组织方案" in title:
+                return "议课组织方案"
+            break
+    return "课堂观察评课报告"
+
+
 def convert(md_path, docx_path):
     with open(md_path, encoding="utf-8") as f:
         lines = f.read().splitlines()
@@ -347,7 +358,7 @@ def convert(md_path, docx_path):
         section.bottom_margin = Cm(2.2)
         section.left_margin = Cm(2.6)
         section.right_margin = Cm(2.6)
-    add_header_footer(doc)
+    add_header_footer(doc, _pick_header(lines))
 
     i = 0
     while i < len(lines):
