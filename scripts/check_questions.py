@@ -13,6 +13,7 @@ check_questions.py — 评课报告附录 J「教师课堂提问梳理与评价�
       11 合并行合规（仅非认知短问，≤3 个序号） 12 深评卡数量 2–3 张（甲级）
       13 整体画像存在             14 内部标记泄露（附录 J 区域内）
       15 逐问表只有一个表头（v3.4.1）
+      16 ★必改数量 ≤3（v3.7.1，仅 --key）  17 序号引用合规（v3.7.1，仅 --key）
     v3.4.1 起梳理表与评价表合并为一张五列表（序号/教师原问/层级/学生应答→教师接应/可取与可改），
     该表按表头识别为 J-1C；旧格式（J-1 梳理表 + J-2 评价表）仍可校验，用于复核历史报告。
     区域界定与表格定位均容错：附录 J 起始标题支持「### J. …」「### J …」「## 附录 J …」等变体；
@@ -43,7 +44,7 @@ import tempfile
 import unicodedata
 from collections import Counter
 
-SCRIPT_VERSION = "1.1"
+SCRIPT_VERSION = "1.2"
 
 # ================================================================ 常量与正则
 
@@ -110,7 +111,10 @@ NON_COGNITIVE = ('组织管理', '确认求同', '征询意愿')
 
 # --- 深评卡 / J-4 --------------------------------------------------------------
 # 「深评卡」与「第 X 问」之间允许空格、加粗符号、井号、引用符、间隔号、冒号、括号等变体
-CARD_RE = re.compile(r'深评卡[\s\*#>·•・:：．.、,，\-—–~～()（）]*第?\s*(\d+)\s*问')
+CARD_RE = re.compile(
+    r'深评卡[\s\*#>·•・:：．.、,，\-—–~～()（）]*第?\s*(\d+)\s*问'   # 旧格式：深评卡 · 第 22 问
+    r'|深评卡[^0-9\n]{0,30}?[（(]\s*第\s*(\d+)\s*问'                  # v3.7.1：深评卡 · 「问句缩略」（第 22 问｜环节）
+)
 J4_RE = re.compile(r'整体画像|结构描述|问题链')
 
 # --- 禁用词 -------------------------------------------------------------------
@@ -877,7 +881,7 @@ def analyze(lines, source_text=None, whole=False):
         for i in range(start, end):
             m = CARD_RE.search(lines[i])
             if m:
-                num = int(unicodedata.normalize('NFKC', m.group(1)))
+                num = int(unicodedata.normalize('NFKC', m.group(1) or m.group(2)))
                 if num not in card_nums:
                     card_nums.append(num)
         n = len(card_nums)
@@ -964,6 +968,49 @@ def analyze(lines, source_text=None, whole=False):
                 add(16, '★必改数量', 'WARN', '未标 ★必改（关键问句表应有 1–3 个必改）')
             else:
                 add(16, '★必改数量', 'PASS', '★必改 %d 问（≤3）' % star)
+
+    # ---------- 17 序号引用合规（v3.7.1，仅 --key 报告模式） ----------
+    if not KEY_MODE:
+        add(17, '序号引用合规', 'SKIP', '全量底稿为取证文件，不作序号引用要求')
+    else:
+        ARROW_RE = re.compile(r'\d+\s*[→➔]\s*\d+')
+        NUMQ_RE = re.compile(r'第\s*\d+(?:\s*[–\-—]\s*\d+)?\s*问')
+
+        def _in_paren(line, pos):
+            depth = 0
+            for ch in line[:pos]:
+                if ch in '（(':
+                    depth += 1
+                elif ch in '）)':
+                    depth = max(0, depth - 1)
+            return depth > 0
+
+        bad_arrow, bad_num = [], []
+        for i in range(start, min(end, len(lines))):
+            if fence[i]:
+                continue
+            line = lines[i]
+            if line.lstrip().startswith('|') or '表前环节对照' in line:
+                continue
+            for m in ARROW_RE.finditer(line):
+                if not _in_paren(line, m.start()):
+                    bad_arrow.append((i + 1, line[max(0, m.start() - 10):m.end() + 6]))
+            for m in NUMQ_RE.finditer(line):
+                if '「' not in line[max(0, m.start() - 25):m.start()]:
+                    bad_num.append((i + 1, line[max(0, m.start() - 10):m.end() + 8]))
+        if not bad_arrow and not bad_num:
+            add(17, '序号引用合规', 'PASS',
+                '画像与发现中未见裸序号指代（箭头串均已括注、第 N 问前均有问句缩略）')
+        else:
+            parts = []
+            if bad_arrow:
+                parts.append('裸箭头串 %d 处（如第 %d 行「%s」）'
+                             % (len(bad_arrow), bad_arrow[0][0], bad_arrow[0][1]))
+            if bad_num:
+                parts.append('裸序号指代 %d 处（如第 %d 行「%s」）'
+                             % (len(bad_num), bad_num[0][0], bad_num[0][1]))
+            add(17, '序号引用合规', 'FAIL', '；'.join(parts)
+                + ' —— 画像与发现须写问句缩略，序号只作括注（见 teacher_questioning.md 第 9 节）')
 
     checks.sort(key=lambda c: c['id'])
     n_fail = sum(1 for c in checks if c['status'] == 'FAIL')
