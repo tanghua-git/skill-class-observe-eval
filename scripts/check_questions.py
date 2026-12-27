@@ -64,6 +64,9 @@ J_START_BARE_RE = re.compile(r'^(?:附录\s*)?J\s*[\.．、:：]?\s*(?:[（(][^�
 J_NEW_START_RE = re.compile(r'^教师课堂提问\s*$')
 J_NEW_SUB_RE = re.compile(r'^(?:导读|逐问表|逐问梳理与评价|重点问句深评|提问整体画像)\s*$')
 
+# v3.7.1：关键问句模式（--key）。报告只列 8–12 个关键问句，不要求序号连续、不允许合并行、★必改 ≤3
+KEY_MODE = False
+
 # 表头关键字（表格靠表头定位，不依赖标题文字）
 J1_HEADER_KEYS = ('序号', '原问')            # 「教师原问」或「原问」
 J1C_HEADER_KEYS = ('序号', '原问', '可取')   # v3.4.1 合并表：再加「可取与可改」
@@ -497,6 +500,33 @@ def analyze(lines, source_text=None, whole=False):
         add(3, 'J-1 序号连续', 'SKIP', '降级输出（%s），不要求 J-1 逐问表' % LEVEL_INFO[level][0])
     elif not j1_tables:
         add(3, 'J-1 序号连续', 'FAIL', '未找到 J-1 提问梳理表（表头需同时含「序号」「教师原问」）')
+    elif KEY_MODE:
+        # 关键问句模式：8–12 问；序号沿用全量底稿编号，不要求连续；不允许重复
+        seqs, bad_rows = [], []
+        for t in j1_tables:
+            col = find_col(t['header'], '序号')
+            if col < 0:
+                bad_rows.append('%s 表头无「序号」列' % table_label('J-1', t))
+                continue
+            for line_no, cells in t['rows']:
+                nums = parse_seq_cell(cells[col]) if col < len(cells) else []
+                if not nums:
+                    bad_rows.append('第 %d 行序号无法解析：%r' % (line_no, cells[col] if col < len(cells) else cells))
+                j1_rows.append((t, line_no, cells, nums))
+                seqs.extend(nums)
+        dup = sorted(x for x, c in Counter(seqs).items() if c > 1)
+        parts = []
+        if not (8 <= len(seqs) <= 12):
+            parts.append('关键问句 %d 问，应为 8–12 问' % len(seqs))
+        if dup:
+            parts.append('重复序号 ' + ', '.join(str(x) for x in dup[:30]))
+        if bad_rows:
+            parts.append('%d 行序号无法解析' % len(bad_rows))
+        if parts:
+            details = bad_rows[:] + ['序号 %d 重复' % x for x in dup[:30]]
+            add(3, '关键问句数量', 'FAIL', '；'.join(parts) + '（共读出 %d 个序号，%d 张表）' % (len(seqs), len(j1_tables)), details)
+        else:
+            add(3, '关键问句数量', 'PASS', '共 %d 问（关键问句模式：8–12 问，序号沿用全量底稿、不要求连续）' % len(seqs))
     else:
         seqs, bad_rows = [], []
         for t in j1_tables:
@@ -803,7 +833,13 @@ def analyze(lines, source_text=None, whole=False):
             add(10, '认知层级取值', 'PASS', 'J-1 共 %d 行，均在七种取值之内' % n)
 
     # ---------- 11 合并行合规（甲级；v3.4.1：逐问保留，合并仅限同环节连续确认短问） ----------
-    if level != '甲':
+    if KEY_MODE:
+        nmerge_k = sum(1 for _t, _ln, _c, nums in j1_rows if len(nums) > 1)
+        if nmerge_k:
+            add(11, '合并行合规', 'FAIL', '关键问句模式不合并行，发现 %d 个合并行' % nmerge_k)
+        else:
+            add(11, '合并行合规', 'PASS', '关键问句模式，无合并行')
+    elif level != '甲':
         reason = '降级输出，不检查' if degraded else ('仅甲级检查' if level else '未识别可梳理度等级，不检查')
         add(11, '合并行合规', 'SKIP', reason)
     elif not j1_rows:
@@ -856,7 +892,9 @@ def analyze(lines, source_text=None, whole=False):
         add(13, '整体画像存在', 'SKIP', '降级输出，不要求整体画像')
     else:
         boundary = start
-        if j2_rows:
+        if KEY_MODE:
+            boundary = start   # v3.7.1：关键问句模式下「整体画像」在逐问表之前，全区域内查找
+        elif j2_rows:
             boundary = max(r[1] - 1 for r in j2_rows)
         elif j1_rows:
             boundary = max(r[1] - 1 for r in j1_rows)
@@ -909,6 +947,23 @@ def analyze(lines, source_text=None, whole=False):
             % (len(j1_tables), '、'.join(str(t['header_no']) for t in j1_tables)))
     else:
         add(15, '单一表头', 'PASS', '逐问表 1 张（表头第 %d 行），未按环节重复表头' % j1_tables[0]['header_no'])
+
+    # ---------- 16 ★必改数量（v3.7.1，仅 --key 关键问句模式） ----------
+    if KEY_MODE:
+        if not j1_rows:
+            add(16, '★必改数量', 'SKIP', '无关键问句表')
+        else:
+            star = 0
+            for _t, _line_no, cells, _nums in j1_rows:
+                c = find_col(_t['header'], '可取与可改')
+                if 0 <= c < len(cells) and '★' in cells[c]:
+                    star += 1
+            if star > 3:
+                add(16, '★必改数量', 'FAIL', '★必改 %d 问，应 ≤3 问' % star)
+            elif star == 0:
+                add(16, '★必改数量', 'WARN', '未标 ★必改（关键问句表应有 1–3 个必改）')
+            else:
+                add(16, '★必改数量', 'PASS', '★必改 %d 问（≤3）' % star)
 
     checks.sort(key=lambda c: c['id'])
     n_fail = sum(1 for c in checks if c['status'] == 'FAIL')
@@ -1171,6 +1226,7 @@ def main(argv=None):
     parser.add_argument('report', nargs='?', help='评课报告 Markdown 路径')
     parser.add_argument('--source', help='课堂输入原文（听课记录/转写），用于原问溯源检查')
     parser.add_argument('--whole', action='store_true', help='禁用词检查扩大到全文（默认只查附录 J 区域）')
+    parser.add_argument('--key', action='store_true', help='关键问句模式（v3.7.1）：报告只列 8–12 个关键问句，序号不要求连续、不允许合并行、★必改 ≤3')
     parser.add_argument('--json', action='store_true', help='输出 JSON 明细')
     parser.add_argument('--selftest', action='store_true', help='运行内置自测，不要求位置参数')
     args = parser.parse_args(argv)
@@ -1185,6 +1241,8 @@ def main(argv=None):
             print('错误：文件不存在或不是普通文件：%s' % p, file=sys.stderr)
             return 2
     try:
+        global KEY_MODE
+        KEY_MODE = bool(getattr(args, 'key', False))
         result = check_file(args.report, args.source, args.whole)
     except ValueError as e:
         print('错误：%s' % e, file=sys.stderr)
