@@ -60,6 +60,9 @@ J_SUB_RE = re.compile(r'^(?:附录\s*)?J\s*[-–—_．.]*\s*([0-9０-９])')
 # 附录 J 区域起始标题：「J」后不能紧跟字母数字（排除 J-1），允许「附录 J」「J.」「J：」等
 J_START_RE = re.compile(r'^(?:附录\s*)?J(?![0-9A-Za-z])')
 J_START_BARE_RE = re.compile(r'^(?:附录\s*)?J\s*[\.．、:：]?\s*(?:[（(][^）)]*[）)])?\s*$')
+# v3.7.0：报告内附录改功能分组命名、取消字母编号，「教师课堂提问」即原附录 J 区域
+J_NEW_START_RE = re.compile(r'^教师课堂提问\s*$')
+J_NEW_SUB_RE = re.compile(r'^(?:导读|逐问表|逐问梳理与评价|重点问句深评|提问整体画像)\s*$')
 
 # 表头关键字（表格靠表头定位，不依赖标题文字）
 J1_HEADER_KEYS = ('序号', '原问')            # 「教师原问」或「原问」
@@ -228,12 +231,14 @@ def fence_mask(lines):
 
 
 def is_j_start(text):
-    """判断标题文字是否为附录 J 区域起始标题（子节 J-0…J-9 不算）。"""
+    """判断标题文字是否为附录 J 区域起始标题（子节 J-0…J-9 与 v3.7.0 功能名子节不算）。"""
     t = text.strip()
-    if J_SUB_RE.match(t):
+    if J_SUB_RE.match(t) or J_NEW_SUB_RE.match(t):
         return False
     if J_START_RE.match(t):
         return ('提问' in t) or J_START_BARE_RE.match(t) is not None
+    if J_NEW_START_RE.match(t):
+        return True
     return '教师课堂提问梳理与评价' in t
 
 
@@ -244,7 +249,7 @@ def find_region(lines, headings):
         if is_j_start(text):
             end = len(lines)
             for jdx, lv2, t2 in headings[k + 1:]:
-                if lv2 <= level and not J_SUB_RE.match(t2):
+                if lv2 <= level and not J_SUB_RE.match(t2) and not J_NEW_SUB_RE.match(t2):
                     end = jdx
                     break
             return idx, end, True, text
@@ -455,10 +460,10 @@ def analyze(lines, source_text=None, whole=False):
     elif fallback:
         add(1, '区域存在', 'FAIL',
             '未找到附录 J 起始标题；已在全文按表头定位到 J-1/J-2 表，后续检查按全文范围执行',
-            ['提示：起始标题应形如「### J. 教师课堂提问梳理与评价」「## 附录 J …」'])
+            ['提示：起始标题应形如「### 教师课堂提问」（v3.7.0 功能分组命名）、「### J. 教师课堂提问梳理与评价」或「## 附录 J …」（旧格式）'])
     else:
         add(1, '区域存在', 'FAIL', '未找到附录 J 区域起始标题，也未在全文找到 J-1/J-2 表',
-            ['提示：起始标题应形如「### J. 教师课堂提问梳理与评价」「## 附录 J …」'])
+            ['提示：起始标题应形如「### 教师课堂提问」（v3.7.0 功能分组命名）、「### J. 教师课堂提问梳理与评价」或「## 附录 J …」（旧格式）'])
 
     # ---------- 2 可梳理度（J-0 说明 = 区域内首个表格/首个 J-1+ 子节标题之前） ----------
     limit = end
