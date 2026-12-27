@@ -44,7 +44,7 @@ import tempfile
 import unicodedata
 from collections import Counter
 
-SCRIPT_VERSION = "1.2"
+SCRIPT_VERSION = "1.3"
 
 # ================================================================ 常量与正则
 
@@ -472,18 +472,8 @@ def analyze(lines, source_text=None, whole=False):
         add(1, '区域存在', 'FAIL', '未找到附录 J 区域起始标题，也未在全文找到 J-1/J-2 表',
             ['提示：起始标题应形如「### 教师课堂提问」（v3.7.0 功能分组命名）、「### J. 教师课堂提问梳理与评价」或「## 附录 J …」（旧格式）'])
 
-    # ---------- 2 可梳理度（J-0 说明 = 区域内首个表格/首个 J-1+ 子节标题之前） ----------
-    limit = end
-    if tables:
-        limit = min(limit, tables[0]['header_no'] - 1)
-    for idx, text in sub_heads:
-        m = J_SUB_RE.match(text)
-        if m and m.group(1) != '0':
-            limit = min(limit, idx)
-    j0_lines = [lines[i] for i in range(start, max(start, limit))]
-    level, evidence, note = detect_level(j0_lines) if any(l.strip() for l in j0_lines) else (None, '', '')
-    if level is None and not note:
-        level, evidence, note = detect_level(lines[start:end])
+    # ---------- 2 可梳理度（v3.7.1：等级为 Step 0 内部判断，报告不必声明） ----------
+    level, evidence, note = detect_level(lines)      # 全文识别，兼容仍写了等级的旧报告
     degraded = LEVEL_INFO.get(level, ('', False))[1]
     if level:
         if degraded:
@@ -491,12 +481,11 @@ def analyze(lines, source_text=None, whole=False):
         else:
             msg = '%s：%s' % (LEVEL_INFO[level][0], evidence.strip()[:40])
         add(2, '可梳理度', 'PASS', msg, ['依据：%s' % evidence.strip()[:60]] if evidence.strip() else [])
-    elif note:
-        add(2, '可梳理度', 'WARN', '无法确定可梳理度等级（%s）' % note)
-    elif found:
-        add(2, '可梳理度', 'WARN', 'J-0 说明中未识别出可梳理度等级（甲级/乙级/丙级/丁级，或逐句可还原/选择性记录/仅概括描述/无提问信息）')
     else:
-        add(2, '可梳理度', 'WARN', '未找到附录 J 区域，且全文未识别出可梳理度等级')
+        extra = '（%s）' % note if note else ''
+        add(2, '可梳理度', 'SKIP',
+            '报告未声明可梳理度等级%s —— v3.7.1 起等级为内部判断，不写进报告；'
+            '深评卡数量按「有卡即按甲级校验」处理' % extra)
 
     # ---------- 3 J-1 存在且序号连续 ----------
     j1_rows = []   # (表, 行号, 单元格, 序号列表)
@@ -867,29 +856,26 @@ def analyze(lines, source_text=None, whole=False):
         else:
             add(11, '合并行合规', 'PASS', '共 %d 个合并行，均为同环节连续的非认知短问，且不超过 3 个序号' % nmerge)
 
-    # ---------- 12 深评卡数量（甲级期望 2–3 张） ----------
-    if level != '甲':
-        if level == '乙':
-            reason = '乙级不出深评卡，不检查'
-        elif degraded:
-            reason = '降级输出，不检查'
-        else:
-            reason = '未识别可梳理度等级，不检查'
-        add(12, '深评卡数量', 'SKIP', reason)
+    # ---------- 12 深评卡数量（甲级期望 2–3 张；v3.7.1 支持报告不声明等级） ----------
+    card_nums = []
+    for i in range(start, end):
+        mm = CARD_RE.search(lines[i])
+        if mm:
+            num = int(unicodedata.normalize('NFKC', mm.group(1) or mm.group(2)))
+            if num not in card_nums:
+                card_nums.append(num)
+    n = len(card_nums)
+    msg = '%d 张（第 %s 问；期望 2–3 张）' % (n, '、'.join(str(x) for x in card_nums) if card_nums else '无')
+    if level == '乙':
+        add(12, '深评卡数量', 'SKIP', '乙级不出深评卡，不检查')
+    elif degraded:
+        add(12, '深评卡数量', 'SKIP', '降级输出，不检查')
+    elif level is None and n == 0:
+        add(12, '深评卡数量', 'SKIP', '报告未声明等级且无深评卡，无法判断，不检查')
+    elif n < 2 or n > 3:
+        add(12, '深评卡数量', 'WARN', msg)
     else:
-        card_nums = []
-        for i in range(start, end):
-            m = CARD_RE.search(lines[i])
-            if m:
-                num = int(unicodedata.normalize('NFKC', m.group(1) or m.group(2)))
-                if num not in card_nums:
-                    card_nums.append(num)
-        n = len(card_nums)
-        msg = '%d 张（第 %s 问；期望 2–3 张）' % (n, '、'.join(str(x) for x in card_nums) if card_nums else '无')
-        if n < 2 or n > 3:
-            add(12, '深评卡数量', 'WARN', msg)
-        else:
-            add(12, '深评卡数量', 'PASS', msg)
+        add(12, '深评卡数量', 'PASS', msg)
 
     # ---------- 13 整体画像存在 ----------
     if degraded:
